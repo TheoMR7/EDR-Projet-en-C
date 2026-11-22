@@ -1,7 +1,4 @@
-/*
- * rules_engine.h
- * --------------
- * Moteur de regles modulaire, pointeurs de fonctions et plugins dynamiques.
+/* Moteur de regles modulaire, pointeurs de fonctions et plugins dynamiques.
  * Ce fichier expose la structure interne du moteur et toutes ses operations
  * publiques: ajout de regles, chargement de plugins et inspection de paquets.
  */
@@ -46,6 +43,8 @@ void engine_free(RulesEngine * engine);
 
 int  engine_add_rule(RulesEngine * engine, const char * name, RuleCheckFunc check_func);
 int  engine_load_plugin(RulesEngine * engine, const char * so_filepath, const char * rule_name);
+/* Charge la configuration des seuils (syn_scan, dos_bytes, auto_ban) */
+int  engine_load_rules_config(RulesEngine * engine, const char * config_path);
 int  engine_set_rule_state(RulesEngine * engine, int rule_id, int enabled);
 int  engine_inspect_packet(RulesEngine * engine, const Packet * pkt, const SessionEntry * session);
 /* Fonctions de vérification des règles intégrées.*/

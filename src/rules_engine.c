@@ -1,7 +1,4 @@
-/*
- * rules_engine.c
- * --------------
- * Implementation du moteur de regles, de la reputation IP et des plugins .so.
+/* Implementation du moteur de regles, de la reputation IP et des plugins .so.
  * Il initialise les regles integrees, charge les configurations, charge des
  * modules dynamiques et inspecte chaque paquet par rapport aux regles actives.
  */
@@ -10,6 +7,8 @@
 #include <string.h>
 #include <dlfcn.h>
 /* Fonction de rappel par défaut pour l'affichage des alertes sur la sortie standard.*/
+static unsigned int  s_syn_scan_threshold  = 10;
+static unsigned long s_dos_bytes_threshold = 1000000UL;
 static void default_alert_printer(const Alert * alert, void * user_context) {
     char src_str[16];
     char dst_str[16];
@@ -44,6 +43,8 @@ void engine_init(RulesEngine * engine, AlertCallback callback, void * callback_c
     engine->rules_capacity      = 0;
     engine->syn_scan_threshold  = 10;
     engine->dos_bytes_threshold = 1000000UL;
+    s_syn_scan_threshold        = engine->syn_scan_threshold;
+    s_dos_bytes_threshold       = engine->dos_bytes_threshold;
 
     if (callback != NULL) {
         engine->on_alert  = callback;
@@ -73,6 +74,44 @@ int engine_load_configs(RulesEngine * engine, const char * wl_path, const char *
     }
     return (wl_count >= 0 && bl_count >= 0) ? (wl_count + bl_count) : -1;
 }
+int engine_load_rules_config(RulesEngine * engine, const char * config_path) {
+    FILE * fp = NULL;
+    char key[64];
+    unsigned long val = 0;
+    if (engine == NULL || config_path == NULL) {
+        return 0;
+    }
+    fp = fopen(config_path, "r");
+    if (fp == NULL) {
+        fprintf(stderr, "Erreur impossible d'ouvrir '%s'\n", config_path);
+        return 0;
+    }
+    /* Lecture formatee cle / valeur */
+    while (fscanf(fp, "%63s", key) == 1) {
+        /* Saut des lignes de commentaires commencant par '#' */
+        if (key[0] == '#') {
+            int c;
+            while ((c = fgetc(fp)) != '\n' && c != EOF) {
+                /* Consomme le reste de la ligne */
+            }
+            continue;
+        }
+        /* Lecture de la valeur numerique associee a la cle */
+        if (fscanf(fp, "%lu", &val) == 1) {
+            if (strcmp(key, "syn_scan_threshold") == 0) {
+                engine->syn_scan_threshold = (unsigned int)val;
+                s_syn_scan_threshold       = (unsigned int)val;
+            } else if (strcmp(key, "dos_bytes_threshold") == 0) {
+                engine->dos_bytes_threshold = val;
+                s_dos_bytes_threshold       = val;
+            } else if (strcmp(key, "auto_ban_attackers") == 0) {
+                engine->auto_ban_attackers = (int)val;
+            }
+        }
+    }
+    fclose(fp);
+    return 1;
+}
 /* Libération des ressources allouées par le moteur de règles.*/
 int engine_add_rule(RulesEngine * engine, const char * name, RuleCheckFunc check_func) {
     DetectionRule * new_array = NULL;
@@ -95,8 +134,7 @@ int engine_add_rule(RulesEngine * engine, const char * name, RuleCheckFunc check
 /* Ajout de la nouvelle règle à la fin du tableau des règles.*/
     rule = &(engine->rules[engine->rules_len]);
     rule->id = engine->rules_len + 1;
-    strncpy(rule->name, name, sizeof(rule->name) - 1);
-    rule->name[sizeof(rule->name) - 1] = '\0';
+    snprintf(rule->name, sizeof(rule->name), "%s", name);
     rule->enabled   = 1;
     rule->check     = check_func;
     rule->dl_handle = NULL;
@@ -219,34 +257,36 @@ int rule_check_syn_scan(const Packet * pkt, const SessionEntry * session, Alert 
         return 0;
     }
     if (pkt->protocol == PROTO_TCP && session->state == STATE_SYN_SENT) {
-        if (session->syn_count >= 5) {
+        /* Utilisation du seuil dynamique */
+        if (session->syn_count >= s_syn_scan_threshold) {
             out_alert->timestamp_ms = pkt->timestamp_ms;
             out_alert->src_ip       = pkt->src_ip;
             out_alert->dst_ip       = pkt->dst_ip;
             out_alert->severity     = ALERT_CRITICAL;
             strcpy(out_alert->rule_name, "Detection_SYN_Scan");
             snprintf(out_alert->message, sizeof(out_alert->message),
-                     "Scan SYN detecte : %u paquets SYN sans ACK vers le port %u",
-                     session->syn_count, pkt->dst_port);
+                     "Scan SYN detecte : %u paquets SYN sans ACK vers le port %u (seuil: %u)",
+                     session->syn_count, pkt->dst_port, s_syn_scan_threshold);
             return 1;
         }
     }
     return 0;
 }
-/* Fonction de vérification de la règle intégrée pour la détection d'attaques volumétriques (DoS).*/
+
 int rule_check_dos_volume(const Packet * pkt, const SessionEntry * session, Alert * out_alert) {
     if (pkt == NULL || session == NULL || out_alert == NULL) {
         return 0;
     }
-    if (session->total_bytes >= 500000UL) {
+    /* Utilisation du seuil volumetrique dynamique */
+    if (session->total_bytes >= s_dos_bytes_threshold) {
         out_alert->timestamp_ms = pkt->timestamp_ms;
         out_alert->src_ip       = pkt->src_ip;
         out_alert->dst_ip       = pkt->dst_ip;
         out_alert->severity     = ALERT_WARNING;
         strcpy(out_alert->rule_name, "Detection_Pic_Volumetrique_DoS");
         snprintf(out_alert->message, sizeof(out_alert->message),
-                 "Anomalie volumetrique : %lu octets recus (%u paquets)",
-                 session->total_bytes, session->packet_count);
+                 "Anomalie volumetrique : %lu octets recus (%u paquets) (seuil: %lu)",
+                 session->total_bytes, session->packet_count, s_dos_bytes_threshold);
         return 1;
     }
     return 0;

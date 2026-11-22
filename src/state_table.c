@@ -59,23 +59,21 @@ int ip_tree_insert(IpNode ** root, unsigned int ip, const char * comment) {
             fprintf(stderr, "Erreur allocation memoire dans ip_tree_insert\n");
             return 0;
         }
-        new_node->ip = ip;
+           new_node->ip = ip;
         if (comment != NULL) {
-            strncpy(new_node->comment, comment, sizeof(new_node->comment) - 1); /* Copie sécurisée anti-buffer overflow */
-            new_node->comment[sizeof(new_node->comment) - 1] = '\0';
+            snprintf(new_node->comment, sizeof(new_node->comment), "%s", comment);
         } else {
-            strcpy(new_node->comment, "N/A");
+            snprintf(new_node->comment, sizeof(new_node->comment), "N/A");
         }
         new_node->left  = NULL;
         new_node->right = NULL;
         *root = new_node;
         return 1;
     }
-/* Si l'adresse IP existe déjà, on met à jour le commentaire.*/
+    /* 2. Remplacement lors de la mise a jour d'une IP existante*/
     if (ip == (*root)->ip) {
         if (comment != NULL) {
-            strncpy((*root)->comment, comment, sizeof((*root)->comment) - 1);
-            (*root)->comment[sizeof((*root)->comment) - 1] = '\0';
+            snprintf((*root)->comment, sizeof((*root)->comment), "%s", comment);
         }
         return 1;
     }
@@ -85,7 +83,7 @@ int ip_tree_insert(IpNode ** root, unsigned int ip, const char * comment) {
         return ip_tree_insert(&((*root)->right), ip, comment);
     }
 }
-/* Fonction de vérification de la présence d'une adresse IP dans l'arbre binaire de recherche (ABR).*/
+/* Fonction de vérification de la présence d'une adresse IP dans l'arbre binaire de recherche (ABR)*/
 int ip_tree_contains(const IpNode * root, unsigned int ip) {
     const IpNode * current = root;
     while (current != NULL) {
