@@ -9,17 +9,8 @@
 #include <capture.h>
 #include <packet.h>
 #include <state_table.h>
-
-static void hex_dump(const unsigned char *buf, ssize_t len) {
-    /* Affiche seize octets par ligne pour rendre le contenu brut lisible. */
-    for (ssize_t i = 0; i < len; i++){
-        printf("%02x ", buf[i]);
-        if ((i + 1) % 16 == 0) {
-            printf("\n");
-        }
-    }
-    printf("\n");
-}
+#include <alert.h>
+#include <time.h>
 
 int capture_debug_run(void) {
     /* Variables du socket, de la taille recue et des champs extrais des paquets. */
@@ -28,7 +19,6 @@ int capture_debug_run(void) {
     unsigned char buffer[BUFFER_SIZE];
 	unsigned int ethertype;
 	int IHL_offset;
-	char s[16],d[16];
 
     socket_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL)); /*ouvre le socket*/
     if (socket_fd < 0){
@@ -56,7 +46,7 @@ int capture_debug_run(void) {
         if (IHL_offset + 4 > data_size){ /*si le décalage plus 4 est plus grand que le nombre de bytes on va récupérer des informations erronées*/
 			continue;
 		}
-		Packet capture;
+		Packet capture = {0};
 		capture.src_ip = ip_from_bytes(buffer[26],buffer[27],buffer[28],buffer[29]);
 		capture.dst_ip = ip_from_bytes(buffer[30],buffer[31],buffer[32],buffer[33]);
 		capture.src_port = (buffer[IHL_offset] << 8 | buffer[IHL_offset + 1]);
@@ -68,17 +58,25 @@ int capture_debug_run(void) {
 		case 17: capture.protocol = PROTO_UDP; break;		
 		default: capture.protocol = PROTO_UNKNOWN; break;
 		}
-		printf("%zd bytes dans le paquet\n", data_size); /*nombre de bytes total*/
-        printf("ethertype = 0x%04x\n", ethertype);/*si IPv4*/
-		printf("protocol = %d\n", (int)capture.protocol);/*type de protocol 6 ou 17 actuellement*/
-		printf("src_port = %d ; dst_port = %d\n", capture.src_port, capture.dst_port);/*ports source et destination*/
-		/*printf("src_IP = %d.%d.%d.%d ; dst_IP = %d.%d.%d.%d\n",buffer[26],buffer[27],buffer[28],buffer[29],buffer[30],buffer[31],buffer[32],buffer[33]);adresses IP source et destination*/
-		ip_to_string(capture.src_ip,s,sizeof(s));
-		ip_to_string(capture.dst_ip,d,sizeof(d));
-		printf("Source = %s | Destination = %s\n", s,d);
-		hex_dump(buffer, data_size);/*le packet en byte par ligne de 16*/
-		printf("\n");
-		sleep(5);
+        /* Meme presentation que test_alert, avec un evenement INFO par paquet. */
+        capture.timestamp_ms = (unsigned long)time(NULL) * 1000UL;
+
+        Alert alert = {0};
+        alert.timestamp_ms = capture.timestamp_ms;
+        alert.src_ip = capture.src_ip;
+        alert.dst_ip = capture.dst_ip;
+        alert.severity = ALERT_INFO;
+        snprintf(alert.rule_name, sizeof(alert.rule_name), "Capture_reseau");
+        snprintf(alert.message, sizeof(alert.message),
+                 "Paquet %s | port source : %u | port destination : %u | %zd octets",
+                 capture.protocol == PROTO_TCP ? "TCP" : "UDP",
+                 (unsigned int)capture.src_port,
+                 (unsigned int)capture.dst_port, data_size);
+        printf("\n=== ALERT ===\n");
+        alert_print(alert);
+        printf("=== END ALERT ===\n");
+        putchar('\n');
+
     }
 
     close(socket_fd);

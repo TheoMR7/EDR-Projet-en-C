@@ -22,7 +22,7 @@
 
 /* Declarations des fonctions publiques utilisees par les autres fichiers. */
 #include "menu.h"
-
+#include "capture.h"
 /*
  * effacer_terminal()
  *
@@ -164,7 +164,7 @@ void gerer_menu(void)
                 /* Option reservee au demarrage reel de la surveillance. */
                 effacer_terminal();
                 printf("Demarrage de l'EDR...\n");
-                attendre_entree();
+                capture_debug_run();
                 break;
 
             case 2:
