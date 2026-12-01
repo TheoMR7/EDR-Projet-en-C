@@ -1,15 +1,6 @@
 #ifndef CAPTURE_H
 #define CAPTURE_H
 
-/*
- * capture.h
- * ---------
- * Declaration du module charge de la capture brute des paquets sous Linux.
- * Les constantes et bibliotheques incluses permettent d'ouvrir un socket
- * AF_PACKET, de recevoir les octets et de manipuler les en-tetes reseau.
- */
-
-/* Bibliotheques standard, reseau et Unix necessaires a la capture. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,12 +9,13 @@
 #include <net/ethernet.h>
 #include <netinet/ip.h>
 #include <sys/socket.h>
+#include <time.h>
 
 #define BUFFER_SIZE 65536
 
-/*
- * Lance la capture de demonstration en boucle infinie.
- * Cette fonction doit etre arretee par la fermeture du processus ou un signal.
- */
-int capture_debug_run(void);
+int capture_init();
+void capture_close(int socket_fd);
+int capture_paquet(int socket_fd, Packet * pkt);
+void hex_dump(const unsigned char *buf, ssize_t len);
+
 #endif

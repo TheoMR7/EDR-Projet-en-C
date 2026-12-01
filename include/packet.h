@@ -27,6 +27,8 @@ enum ProtocolType {
 #define TCP_FLAG_PSH 0x08
 #define TCP_FLAG_ACK 0x10
 #define TCP_FLAG_URG 0x20
+#define TCP_FLAG_ECE 0x40
+#define TCP_FLAG_CWR 0x80
 
 typedef struct Packet Packet;
 struct Packet {
@@ -41,7 +43,7 @@ struct Packet {
     /* Ensemble des bits d'etat TCP presents dans l'en-tete. */
     unsigned char  tcp_flags;
     /* Taille utile des donnees transportees. */
-    unsigned int   payload_size;
+    int   payload_size;
     /* Moment de reception du paquet en millisecondes. */
     unsigned long  timestamp_ms;
 };
