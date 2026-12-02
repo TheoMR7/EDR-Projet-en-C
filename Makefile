@@ -1,6 +1,6 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -Werror -O2 -I./include
-LDFLAGS = -ldl
+LDFLAGS = -ldl -lSDL2 -lSDL2_gfx -lm
 
 SRCS = $(wildcard src/*.c)
 HEADERS = $(wildcard include/*.h)

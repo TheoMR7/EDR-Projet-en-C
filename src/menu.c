@@ -1,355 +1,492 @@
-
 /*
  * menu.c
- * -------
- * Ce fichier contient toute la partie interactive du programme EDR.
- * Il affiche les menus dans le terminal, lit les choix saisis par l'utilisateur
- * avec scanf(), puis appelle les fonctions correspondant a chaque option.
- *
- * Remarque : ce fichier gere actuellement surtout les parcours du menu.
- * Certaines actions affichent encore un message temporaire, tandis que les
- * lectures de fichiers sont deja implementees par afficher_fichier().
+ * ------
+ * Interface interactive du Mini-EDR/NIDS en terminal, integre avec :
+ *   - Capture reseau bas niveau (capture.h)
+ *   - Suivi d'etat et ABR Whitelist/Blacklist (state_table.h)
+ *   - Moteur de regles et plugins dynamiques .so (rules_engine.h)
+ *   - Journalisation JSON des alertes (alert.h)
+ *   - Tableau de bord graphique SDL2 / SDL2_gfx (stats_graph.h)
  */
 
-/* stdio.h fournit printf(), scanf(), getchar(), fopen(), fgets() et fclose(). */
 #include <stdio.h>
-
-/*
- * stdlib.h fournit system(), utilise pour envoyer la commande "clear"
- * au shell afin d'effacer l'affichage du terminal.
- */
 #include <stdlib.h>
-
-/* Declarations des fonctions publiques utilisees par les autres fichiers. */
+#include <string.h>
+#include <signal.h>
 #include "menu.h"
 #include "capture.h"
-/*
- * effacer_terminal()
- *
- * Efface le contenu visible du terminal avant d'afficher un nouveau menu.
- * La commande "clear" fonctionne dans les environnements Unix et Linux.
- * Si system() ne peut pas executer la commande, system() renvoie -1 et
- * un message d'erreur est affiche a l'utilisateur.
- */
-void effacer_terminal(void)
-{
+#include "state_table.h"
+#include "rules_engine.h"
+#include "alert.h"
+#include "stats_graph.h"
+
+#define ALERTS_FILE_PATH    "alerts.json"
+#define WHITELIST_FILE_PATH "config/whitelist.conf"
+#define BLACKLIST_FILE_PATH "config/blacklist.conf"
+#define RULES_FILE_PATH     "config/rules.conf"
+#define PLUGIN_DOT10_PATH   "extensions/rules_dot10.so"
+
+/* Drapeau atomique modifie par SIGINT (Ctrl+C) pour arreter proprement la capture. */
+static volatile sig_atomic_t g_capture_running = 0;
+
+/* Contexte global du module menu pour partager l'etat entre le menu et les sous-menus. */
+static SessionTable g_flow_table;
+static RulesEngine  g_engine;
+static GraphStats   g_stats;
+static int          g_initialized = 0;
+
+/* Gestionnaire du signal SIGINT (Ctrl+C). */
+static void handle_sigint(int sig) {
+    (void)sig;
+    g_capture_running = 0;
+}
+
+/* Vide le tampon d'entree standard apres un scanf() pour eviter les boucles infinies. */
+static void vider_tampon(void) {
+    int c;
+    while ((c = getchar()) != '\n' && c != EOF) {
+        /* Consomme les caracteres restants */
+    }
+}
+
+/* Callback d'alerte : affiche, journalise en JSON et met a jour les compteurs SDL2. */
+static void edr_alert_callback(const Alert * alert, void * user_context) {
+    if (alert == NULL) {
+        return;
+    }
+    alert_callback_json(alert, user_context);
+    graph_stats_record_alert(&g_stats, alert->severity);
+}
+
+/* Initialise une seule fois les structures principales (table, moteur, plugins, stats). */
+static void edr_init_once(void) {
+    if (g_initialized) {
+        return;
+    }
+    session_table_init(&g_flow_table);
+    graph_stats_init(&g_stats);
+    graph_stats_load_alerts_file(&g_stats, ALERTS_FILE_PATH);
+
+    engine_init(&g_engine, edr_alert_callback, (void *)ALERTS_FILE_PATH);
+    engine_load_rules_config(&g_engine, RULES_FILE_PATH);
+    engine_load_configs(&g_engine, WHITELIST_FILE_PATH, BLACKLIST_FILE_PATH);
+    engine_load_plugin(&g_engine, PLUGIN_DOT10_PATH, "Plugin_Heuristique_Dot10");
+
+    g_initialized = 1;
+}
+
+/* Libere proprement toutes les ressources allouees avant la sortie (0 fuite Valgrind). */
+static void edr_shutdown(void) {
+    if (!g_initialized) {
+        return;
+    }
+    session_table_free(&g_flow_table);
+    engine_free(&g_engine);
+    g_initialized = 0;
+}
+
+/* Efface le terminal. */
+void effacer_terminal(void) {
     if (system("clear") == -1) {
         printf("Erreur lors de l'effacement du terminal.\n");
     }
 }
 
-/*
- * attendre_entree()
- *
- * Suspend temporairement le programme pour laisser l'utilisateur lire
- * les informations affichees a l'ecran.
- * Le premier getchar() lit l'appui sur Entree qui suit generalement scanf().
- * Le second getchar() attend explicitement une nouvelle ligne.
- * Cette methode simple peut toutefois consommer une entree inattendue si
- * plusieurs caracteres ont ete saisis a la suite.
- */
-void attendre_entree(void)
-{
+/* Attend que l'utilisateur appuie sur Entree. */
+void attendre_entree(void) {
     printf("\nAppuyez sur Entree pour continuer...");
     getchar();
-    getchar();
 }
 
-/*
- * afficher_menu()
- *
- * Affiche uniquement le menu principal et ses principales options.
- * Cette fonction ne lit pas la saisie : elle se contente d'ecrire le texte
- * sur la sortie standard. La lecture du choix est realisee par gerer_menu().
- *
- * Les numeros affiches entre crochets correspondent directement aux valeurs
- * attendues par la structure switch() de gerer_menu().
- */
-void afficher_menu(void)
-{
-    /* Ligne de separation du haut du menu. */
-    printf("\n========================================\n");
-    printf("                  EDR\n");
-    printf("========================================\n\n");
+/* Lance la surveillance reseau en mode terminal (arret propre par Ctrl+C). */
+static void demarrer_surveillance_console(void) {
+    int socket_fd;
+    Packet pkt;
+    SessionEntry * session = NULL;
+    int alert_count;
+    char src_str[16];
+    char dst_str[16];
 
-    /* Options disponibles pour l'utilisateur. */
-    printf("[1] Demarrer la surveillance\n");
-    printf("[2] Afficher les alertes\n");
-    printf("[3] Connexions reseau\n");
-    printf("[4] Whitelist / Blacklist\n");
-    printf("[5] Gestion des regles\n");
-    printf("[6] Etat du systeme\n\n");
+    socket_fd = capture_init();
+    if (socket_fd < 0) {
+        printf("Impossible d'ouvrir le raw socket. Lancez avec : sudo ./esgi_edr\n");
+        attendre_entree();
+        return;
+    }
 
-    /* Option permettant de quitter le menu. */
-    printf("[0] Quitter\n\n");
-    printf("========================================\n");
+    printf("=== SURVEILLANCE RESEAU DEMARREE (Ctrl+C pour arreter) ===\n\n");
+    g_capture_running = 1;
+    signal(SIGINT, handle_sigint);
+
+    while (g_capture_running) {
+        if (capture_paquet(socket_fd, &pkt)) {
+            session = session_table_update(&g_flow_table, &pkt);
+            alert_count = engine_inspect_packet(&g_engine, &pkt, session);
+            graph_stats_record_packet(&g_stats, &pkt, alert_count > 0);
+
+            ip_to_string(pkt.src_ip, src_str, sizeof(src_str));
+            ip_to_string(pkt.dst_ip, dst_str, sizeof(dst_str));
+            printf("[%s] %s:%u -> %s:%u (%d octets)\n",
+                   (pkt.protocol == PROTO_TCP) ? "TCP" : "UDP",
+                   src_str, (unsigned int)pkt.src_port,
+                   dst_str, (unsigned int)pkt.dst_port,
+                   pkt.payload_size);
+        }
+    }
+
+    signal(SIGINT, SIG_DFL);
+    capture_close(socket_fd);
+    printf("\n=== SURVEILLANCE ARRETEE PROPREMENT ===\n");
+    attendre_entree();
 }
 
-/*
- * gerer_menu()
- *
- * Point d'entree de l'interface textuelle principale.
- * La boucle do...while reste active tant que quitter vaut 0.
- * Dans chaque tour de boucle, le programme :
- *   1. efface le terminal ;
- *   2. affiche le menu principal ;
- *   3. demande un nombre entier a l'utilisateur ;
- *   4. execute l'action correspondant a ce nombre ;
- *   5. revient au debut du menu.
- *
- * Le mode 0 demande une confirmation avant de quitter.
- * Une saisie qui n'est pas un entier provoque un retour immediat de la boucle.
- */
-void gerer_menu(void)
-{
-    /* Le drapeau reste a 0, car aucune sortie normale n'est implementee ici. */
-    int quitter = 0;
+/* Lance la surveillance reseau avec tableau de bord graphique SDL2 en temps reel. */
+static void demarrer_surveillance_graphique(void) {
+    int socket_fd;
+
+    socket_fd = capture_init();
+    if (socket_fd < 0) {
+        printf("Impossible d'ouvrir le raw socket. Lancez avec : sudo ./esgi_edr\n");
+        attendre_entree();
+        return;
+    }
+
+    printf("Ouverture de la fenetre SDL2 (appuyez sur ECHAP pour revenir au menu)...\n");
+    graph_run_live_monitor(&g_flow_table, &g_engine, &g_stats, socket_fd);
+    capture_close(socket_fd);
+}
+
+/* Sous-menu de gestion des regles (affichage et activation/desactivation). */
+static void gerer_menu_regles(void) {
+    int choix = -1;
+    int i;
+    int rule_id;
+    int new_state;
 
     do {
-        /* Variable locale recreee a chaque passage de la boucle. */
-        int choix;
-
-        /* Preparation de l'ecran avant l'affichage du menu. */
         effacer_terminal();
-        afficher_menu();
+        printf("\n========================================\n");
+        printf("           GESTION DES REGLES\n");
+        printf("========================================\n\n");
 
-        printf("Quelle fonctionnalite souhaitez-vous utiliser : ");
-
-        /*
-         * scanf() renvoie le nombre de valeurs lues correctement.
-         * Tant qu'un entier n'est pas saisi, on annonce une saisie invalide
-         * puis on arrête gerer_menu().
-         */
-        if (scanf("%d", &choix) != 1) {
-            printf("Saisie invalide.\n");
-            return;
+        for (i = 0; i < g_engine.rules_len; ++i) {
+            printf("  [%d] %-32s | Etat: %s\n",
+                   g_engine.rules[i].id,
+                   g_engine.rules[i].name,
+                   g_engine.rules[i].enabled ? "ACTIVE" : "DESACTIVEE");
         }
 
-        /*
-         * switch() choisit une operation selon la valeur d'entier saisie.
-         * Chaque case correspond a une option affichee par afficher_menu().
-         */
-        switch (choix)
-        {
-            case 0: {
-                char reponse;
+        printf("\n  Seuils actifs : SYN=%u | DoS=%lu octets | Auto-ban=%s\n",
+               g_engine.syn_scan_threshold,
+               g_engine.dos_bytes_threshold,
+               g_engine.auto_ban_attackers ? "OUI" : "NON");
+        printf("\n[1] Activer / Desactiver une regle\n");
+        printf("[0] Retour au menu principal\n");
+        printf("========================================\n");
+        printf("Votre choix : ");
 
+        if (scanf("%d", &choix) != 1) {
+            vider_tampon();
+            choix = -1;
+            continue;
+        }
+        vider_tampon();
+
+        if (choix == 1) {
+            printf("ID de la regle a modifier : ");
+            if (scanf("%d", &rule_id) != 1) {
+                vider_tampon();
+                continue;
+            }
+            vider_tampon();
+            printf("Nouvel etat (1 = ACTIVE, 0 = DESACTIVEE) : ");
+            if (scanf("%d", &new_state) != 1) {
+                vider_tampon();
+                continue;
+            }
+            vider_tampon();
+
+            if (engine_set_rule_state(&g_engine, rule_id, new_state)) {
+                printf("Regle %d mise a jour avec succes.\n", rule_id);
+            } else {
+                printf("ID de regle introuvable.\n");
+            }
+            attendre_entree();
+        }
+    } while (choix != 0);
+}
+
+/* Affiche le menu principal. */
+void afficher_menu(void) {
+    printf("\n=============================================\n");
+    printf("              ESGI MINI-EDR / NIDS\n");
+    printf("=============================================\n\n");
+    printf("[1] Demarrer la surveillance (Console)\n");
+    printf("[2] Surveillance reseau graphique (SDL2 Live)\n");
+    printf("[3] Afficher les alertes (alerts.json)\n");
+    printf("[4] Connexions reseau actives (SessionTable)\n");
+    printf("[5] Whitelist / Blacklist (ABR)\n");
+    printf("[6] Gestion des regles & plugins\n");
+    printf("[7] Tableau de bord graphique (SDL2)\n");
+    printf("[8] Etat du systeme\n\n");
+    printf("[0] Quitter\n\n");
+    printf("=============================================\n");
+}
+
+/* Boucle interactive principale de l'application EDR. */
+void gerer_menu(void) {
+    int quitter = 0;
+    int choix;
+    char reponse;
+
+    edr_init_once();
+
+    do {
+        effacer_terminal();
+        afficher_menu();
+        printf("Quelle fonctionnalite souhaitez-vous utiliser : ");
+
+        if (scanf("%d", &choix) != 1) {
+            vider_tampon();
+            printf("Saisie invalide.\n");
+            attendre_entree();
+            continue;
+        }
+        vider_tampon();
+
+        switch (choix) {
+            case 0:
                 printf("Etes-vous sur ? [Y/N] : ");
-
-                /* %c lit un caractere; l'espace avant %c ignore les blancs restants. */
                 if (scanf(" %c", &reponse) != 1) {
-                    printf("Saisie invalide.\n");
-                    return;
+                    vider_tampon();
+                    break;
                 }
-
-                /* Une reponse positive ferme l'application. */
+                vider_tampon();
                 if (reponse == 'y' || reponse == 'Y') {
                     effacer_terminal();
-                    printf("Fermeture de l'EDR...\n");
-                    return;
+                    printf("Fermeture propre de l'EDR et liberation memoire...\n");
+                    quitter = 1;
                 }
-                /* Une reponse negative annule la fermeture. */
-                else if (reponse == 'n' || reponse == 'N') {
-                    printf("Fermeture annulee.\n");
-                }
-                /* Tout autre caractere est refuse. */
-                else {
-                    printf("Reponse invalide.\n");
-                }
-
                 break;
-            }
 
             case 1:
-                /* Option reservee au demarrage reel de la surveillance. */
                 effacer_terminal();
-                printf("Demarrage de l'EDR...\n");
-                capture_debug_run();
+                demarrer_surveillance_console();
                 break;
 
             case 2:
-                /* Option reservee a l'affichage des alertes detectees. */
                 effacer_terminal();
-                printf("Affichage des alertes en cours...\n");
-                attendre_entree();
+                demarrer_surveillance_graphique();
                 break;
 
             case 3:
-                /* Option reservee a la consultation des connexions reseau. */
                 effacer_terminal();
-                printf("Affichage des connexions reseau...\n");
+                printf("=== JOURNAL DES ALERTES (%s) ===\n\n", ALERTS_FILE_PATH);
+                afficher_fichier(ALERTS_FILE_PATH);
                 attendre_entree();
                 break;
 
             case 4:
-                /* Cette option ouvre un sous-menu gerant les listes d'adresses IP. */
+                effacer_terminal();
+                session_table_print_summary(&g_flow_table);
+                attendre_entree();
+                break;
+
+            case 5:
                 effacer_terminal();
                 gerer_menu_listes();
                 break;
 
-            case 5:
-                /* Option reservee au futur menu de configuration des regles. */
+            case 6:
                 effacer_terminal();
-                printf("Ouverture du menu de gestion des regles...\n");
-                attendre_entree();
+                gerer_menu_regles();
                 break;
 
-            case 6:
-                /* Option reservee aux informations generales sur l'etat du systeme. */
+            case 7:
                 effacer_terminal();
-                printf("Affichage de l'etat du systeme...\n");
+                graph_stats_load_alerts_file(&g_stats, ALERTS_FILE_PATH);
+                printf("Ouverture du tableau de bord SDL2 (ECHAP pour quitter)...\n");
+                graph_show_snapshot(&g_flow_table, &g_stats);
+                break;
+
+            case 8:
+                effacer_terminal();
+                printf("=== ETAT DU SYSTEME MINI-EDR ===\n\n");
+                printf("  Paquets traites  : %lu\n", g_flow_table.total_packets_processed);
+                printf("  Sessions actives : %u\n", g_flow_table.active_sessions);
+                printf("  Regles chargees  : %d\n", g_engine.rules_len);
+                printf("  Seuil SYN Scan   : %u\n", g_engine.syn_scan_threshold);
+                printf("  Seuil DoS        : %lu octets\n", g_engine.dos_bytes_threshold);
+                printf("  Auto-ban actif   : %s\n", g_engine.auto_ban_attackers ? "OUI" : "NON");
                 attendre_entree();
                 break;
 
             default:
-                /* Cette branche traite tous les numeros sans option associee. */
-                effacer_terminal();
                 printf("Choix invalide.\n");
+                attendre_entree();
                 break;
         }
-
-        /*
-         * quitter vaut toujours 0 dans l'etat actuel, donc chaque option
-         * valide ou invalide ramene normalement a l'affichage du menu principal.
-         */
     } while (quitter == 0);
+
+    edr_shutdown();
 }
 
-/*
- * afficher_menu_listes()
- *
- * Affiche les operations disponibles pour la whitelist et la blacklist.
- * Les numeros utilises ici sont traites exclusivement par gerer_menu_listes().
- */
-void afficher_menu_listes(void)
-{
-    /* En-tete du sous-menu. */
+/* Affiche le sous-menu Whitelist / Blacklist. */
+void afficher_menu_listes(void) {
     printf("\n========================================\n");
     printf("          WHITELIST / BLACKLIST\n");
     printf("========================================\n\n");
-
-    /* Options de consultation et de modification des listes. */
-    printf("[1] Afficher la whitelist\n");
-    printf("[2] Afficher la blacklist\n");
+    printf("[1] Afficher la whitelist (ABR en memoire)\n");
+    printf("[2] Afficher la blacklist (ABR en memoire)\n");
     printf("[3] Ajouter une adresse IP\n");
     printf("[4] Supprimer une adresse IP\n\n");
-
-    /* 0 termine ce sous-menu et ramene au menu principal. */
     printf("[0] Retour au menu principal\n\n");
     printf("========================================\n");
 }
 
-/*
- * gerer_menu_listes()
- *
- * Gere les choix relatifs aux listes d'adresses autorisees ou bloquees.
- * La boucle continue jusqu'a ce que l'utilisateur saisisse 0.
- * Les options 1 et 2 utilisent afficher_fichier() pour lire les fichiers
- * de configuration. Les options 3 et 4 sont pour l'instant placeholders.
- */
-void gerer_menu_listes(void)
-{
-    /* -1 permet d'entrer dans la boucle meme si aucune saisie n'a encore ete faite. */
+/* Gere les operations sur les arbres binaires Whitelist / Blacklist + sauvegarde disque. */
+void gerer_menu_listes(void) {
     int choix = -1;
+    int type_liste;
+    char ip_str[32];
+    char comment[64];
+    unsigned int ip_val;
+
+    edr_init_once();
 
     do {
-        /* Reinitialise l'affichage avant chaque proposition d'action. */
         effacer_terminal();
         afficher_menu_listes();
-
         printf("Votre choix : ");
 
-        /* Une saisie non entiere ou incorrecte ferme ce sous-menu proprement. */
         if (scanf("%d", &choix) != 1) {
-            printf("Saisie invalide.\n");
-            return;
+            vider_tampon();
+            choix = -1;
+            continue;
         }
+        vider_tampon();
 
-        /* Distribution du choix vers les actions disponibles. */
-        switch (choix)
-        {
+        switch (choix) {
             case 1:
-                /* Affiche le contenu du fichier contenant les adresses autorisees. */
                 effacer_terminal();
                 printf("\n=== WHITELIST ===\n");
-                afficher_fichier("config/whitelist.conf");
+                ip_tree_print(g_engine.whitelist);
                 attendre_entree();
                 break;
 
             case 2:
-                /* Affiche le contenu du fichier contenant les adresses bloquees. */
                 effacer_terminal();
                 printf("\n=== BLACKLIST ===\n");
-                afficher_fichier("config/blacklist.conf");
+                ip_tree_print(g_engine.blacklist);
                 attendre_entree();
                 break;
 
             case 3:
-                /* Message temporaire : l'ajout reel n'est pas encore implemente ici. */
-                effacer_terminal();
-                printf("Ajout d'une adresse IP...\n");
+                printf("Liste cible (1 = Whitelist, 2 = Blacklist) : ");
+                if (scanf("%d", &type_liste) != 1) {
+                    vider_tampon();
+                    break;
+                }
+                vider_tampon();
+                printf("Adresse IPv4 (ex: 192.168.1.50) : ");
+                if (scanf("%31s", ip_str) != 1) {
+                    vider_tampon();
+                    break;
+                }
+                vider_tampon();
+                if (!ip_from_string(ip_str, &ip_val)) {
+                    printf("Format d'adresse IPv4 invalide.\n");
+                    attendre_entree();
+                    break;
+                }
+                printf("Commentaire (sans espaces, ex: Admin) : ");
+                if (scanf("%63s", comment) != 1) {
+                    snprintf(comment, sizeof(comment), "Manuel");
+                }
+                vider_tampon();
+
+                if (type_liste == 1) {
+                    ip_tree_insert(&(g_engine.whitelist), ip_val, comment);
+                    ip_tree_save_file(g_engine.whitelist, WHITELIST_FILE_PATH);
+                    printf("IP %s ajoutee a la Whitelist et sauvegardee.\n", ip_str);
+                } else if (type_liste == 2) {
+                    ip_tree_insert(&(g_engine.blacklist), ip_val, comment);
+                    ip_tree_save_file(g_engine.blacklist, BLACKLIST_FILE_PATH);
+                    printf("IP %s ajoutee a la Blacklist et sauvegardee.\n", ip_str);
+                } else {
+                    printf("Liste invalide.\n");
+                }
                 attendre_entree();
                 break;
 
             case 4:
-                /* Message temporaire : la suppression reelle reste a implementer. */
-                effacer_terminal();
-                printf("Suppression d'une adresse IP...\n");
+                printf("Liste cible (1 = Whitelist, 2 = Blacklist) : ");
+                if (scanf("%d", &type_liste) != 1) {
+                    vider_tampon();
+                    break;
+                }
+                vider_tampon();
+                printf("Adresse IPv4 a supprimer : ");
+                if (scanf("%31s", ip_str) != 1) {
+                    vider_tampon();
+                    break;
+                }
+                vider_tampon();
+                if (!ip_from_string(ip_str, &ip_val)) {
+                    printf("Format d'adresse IPv4 invalide.\n");
+                    attendre_entree();
+                    break;
+                }
+
+                if (type_liste == 1) {
+                    if (ip_tree_remove(&(g_engine.whitelist), ip_val)) {
+                        ip_tree_save_file(g_engine.whitelist, WHITELIST_FILE_PATH);
+                        printf("IP %s supprimee de la Whitelist.\n", ip_str);
+                    } else {
+                        printf("IP introuvable dans la Whitelist.\n");
+                    }
+                } else if (type_liste == 2) {
+                    if (ip_tree_remove(&(g_engine.blacklist), ip_val)) {
+                        ip_tree_save_file(g_engine.blacklist, BLACKLIST_FILE_PATH);
+                        printf("IP %s supprimee de la Blacklist.\n", ip_str);
+                    } else {
+                        printf("IP introuvable dans la Blacklist.\n");
+                    }
+                } else {
+                    printf("Liste invalide.\n");
+                }
                 attendre_entree();
                 break;
 
             case 0:
-                /* Le prochain test de boucle detectera 0 et mettra fin au sous-menu. */
-                printf("Retour au menu principal...\n");
                 break;
 
             default:
-                /* Le nombre ne correspond a aucune option du sous-menu. */
                 printf("Choix invalide.\n");
+                attendre_entree();
                 break;
         }
-
-        /*
-         * La condition est reevaluee apres chaque switch.
-         * Elle termine la boucle uniquement lorsque choix vaut 0.
-         */
     } while (choix != 0);
 }
 
-/*
- * afficher_fichier()
- *
- * Ouvre un fichier texte en lecture, affiche son contenu sur la sortie
- * standard ligne par ligne, puis ferme le fichier.
- *
- * chemin est le nom ou le chemin du fichier a ouvrir.
- * Si l'ouverture echoue, une erreur est affichee a l'utilisateur.
- * Une ligne peut contenir au maximum 255 caracteres avec le tampon ligne[256],
- * car la taille reservee doit egalement tenir compte du caractere nul.
- */
-void afficher_fichier(const char *chemin)
-{
-    /* "r" signifie que le fichier est ouvert en lecture seule. */
-    FILE *fichier = fopen(chemin, "r");
-
-    /* Tampon temporaire recevant une ligne du fichier a chaque iteration. */
+/* Ouvre un fichier texte en lecture et affiche son contenu ligne par ligne. */
+void afficher_fichier(const char * chemin) {
+    FILE * fichier = NULL;
     char ligne[256];
 
-    /* fopen() renvoie NULL si le fichier est introuvable ou inaccessible. */
-    if (fichier == NULL) {
-        printf("Impossible d'ouvrir le fichier.\n");
+    if (chemin == NULL) {
         return;
     }
 
-    /*
-     * fgets() lit une ligne depuis le fichier et place '\0' en fin de chaine.
-     * fgets() retourne NULL lorsque la fin du fichier est atteinte ou en cas d'erreur.
-     */
+    fichier = fopen(chemin, "r");
+    if (fichier == NULL) {
+        printf("Impossible d'ouvrir le fichier '%s'.\n", chemin);
+        return;
+    }
+
     while (fgets(ligne, sizeof(ligne), fichier) != NULL) {
-        /* Affiche exactement la chaine lue, sans reformater son contenu. */
         printf("%s", ligne);
     }
 
-    /* Libere les ressources associees au fichier une fois sa lecture terminee. */
     fclose(fichier);
 }
