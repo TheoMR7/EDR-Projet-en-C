@@ -20,7 +20,7 @@
 #include "alert.h"
 #include "stats_graph.h"
 
-#define ALERTS_FILE_PATH    "alerts.json"
+#define ALERTS_FILE_PATH    "logs/alerts.log"
 #define WHITELIST_FILE_PATH "config/whitelist.conf"
 #define BLACKLIST_FILE_PATH "config/blacklist.conf"
 #define RULES_FILE_PATH     "config/rules.conf"
