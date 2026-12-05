@@ -20,7 +20,7 @@
 #include "alert.h"
 #include "stats_graph.h"
 
-#define ALERTS_FILE_PATH    "logs/alerts.log"
+#define ALERTS_FILE_PATH    "alerts.json"
 #define WHITELIST_FILE_PATH "config/whitelist.conf"
 #define BLACKLIST_FILE_PATH "config/blacklist.conf"
 #define RULES_FILE_PATH     "config/rules.conf"
@@ -104,6 +104,7 @@ static void demarrer_surveillance_console(void) {
     Packet pkt;
     SessionEntry * session = NULL;
     int alert_count;
+	int statut;
     char src_str[16];
     char dst_str[16];
 
@@ -119,7 +120,11 @@ static void demarrer_surveillance_console(void) {
     signal(SIGINT, handle_sigint);
 
     while (g_capture_running) {
-        if (capture_paquet(socket_fd, &pkt)) {
+		statut = capture_paquet(socket_fd, &pkt);
+		if (statut < 0){
+			break;
+		}
+        if (statut == 1) {
             session = session_table_update(&g_flow_table, &pkt);
             alert_count = engine_inspect_packet(&g_engine, &pkt, session);
             graph_stats_record_packet(&g_stats, &pkt, alert_count > 0);
