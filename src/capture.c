@@ -35,21 +35,6 @@
 
 #define ETH_MIN_PKT_LEN	(ETH_HLEN + IP_MIN_HDR_LEN)
 
-/*Affiche les octets du packet en format hexadecimal et en colonne de 16 octets*/
-/*void	hex_dump(const unsigned char *buf, ssize_t len){
-	ssize_t i;
-
-	if(buf == NULL || len <= 0)
-		return;
-	for (i = 0; i < len; i++){
-		printf("%02x ", buf[i]);
-		if ((i + 1) % 16 == 0) {
-			printf("\n");
-		}
-	}
-	printf("\n");
-}*/
-
 /*Ouverture d'un socket*/
 int	capture_init(void){
 	int socket_fd;
@@ -108,7 +93,6 @@ int	capture_paquet(int socket_fd, Packet * pkt){
 		return(0);
 	}
 	switch (buffer[ETH_HLEN + IP_DEC_PROTO]){
-		/*case IPPROTO_ICMP: capture.protocol = PROTO_ICMP; break;*/
 		case IPPROTO_TCP: capture.protocol = PROTO_TCP; break;
 		case IPPROTO_UDP: capture.protocol = PROTO_UDP; break;
 		default: capture.protocol = PROTO_UNKNOWN; break;
