@@ -19,6 +19,7 @@
 #include "rules_engine.h"
 #include "alert.h"
 #include "stats_graph.h"
+#include "filter_view.h" 
 
 #define ALERTS_FILE_PATH    "alerts.json"
 #define WHITELIST_FILE_PATH "config/whitelist.conf"
@@ -233,7 +234,8 @@ void afficher_menu(void) {
     printf("[5] Whitelist / Blacklist (ABR)\n");
     printf("[6] Gestion des regles & plugins\n");
     printf("[7] Tableau de bord graphique (SDL2)\n");
-    printf("[8] Etat du systeme\n\n");
+    printf("[8] Etat du systeme\n");
+    printf("[9] Filtrer : Whitelist / Blacklist / Alertes (SDL2)\n\n");
     printf("[0] Quitter\n\n");
     printf("=============================================\n");
 }
@@ -324,6 +326,11 @@ void gerer_menu(void) {
                 printf("  Seuil DoS        : %lu octets\n", g_engine.dos_bytes_threshold);
                 printf("  Auto-ban actif   : %s\n", g_engine.auto_ban_attackers ? "OUI" : "NON");
                 attendre_entree();
+                break;
+                
+            case 9:
+                effacer_terminal();
+                graph_show_filter_view();
                 break;
 
             default:
